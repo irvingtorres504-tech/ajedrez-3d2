@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ajedrez 3D</title>
+<meta name="claude:search" content="Juego de ajedrez en 3D para jugar uno contra uno en tablero clásico, dos contra dos en equipos o cuatro jugadores en un tablero en cruz. Cada lugar lo juega una persona o un bot, y la cámara se puede girar y acercar.">
+<style>
+:root{--bg:#141821;--surface:#1f2531;--ink:#eef1f7;--muted:#9aa4b8;--line:#343c4d;--accent:#eef1f7;--on:#141821;--warn:#ff4d94;
+  --f:system-ui,-apple-system,"Segoe UI",sans-serif;color-scheme:dark}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 var(--f)}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+button:focus-visible,input:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+[hidden]{display:none!important}
+.app{display:grid;grid-template-rows:auto 1fr;height:100vh;height:100dvh}
+header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;padding:10px 14px;border-bottom:1px solid var(--line)}
+h1{margin:0;font-size:21px;letter-spacing:-.02em}
+h1 small{font-size:13px;font-weight:600;color:var(--muted);margin-left:10px}
+.actions{display:flex;flex-wrap:wrap;gap:6px}
+.btn{border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:6px 12px;font-weight:600;font-size:14px}
+.btn:hover:not(:disabled){border-color:var(--ink)}
+.btn:disabled{opacity:.35;cursor:default}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on)}
+main{display:grid;grid-template-columns:1fr 320px;min-height:0}
+.stage{position:relative;min-width:0;min-height:0;background:radial-gradient(ellipse at 50% 35%,#2b3447,#10131b 75%)}
+#view{position:absolute;inset:0}
+#view canvas{display:block;width:100%;height:100%;touch-action:none}
+.over-top{position:absolute;left:50%;top:10px;transform:translateX(-50%);display:flex;align-items:center;gap:10px;background:rgba(15,18,26,.82);border:1px solid var(--line);border-radius:99px;padding:6px 16px;font-weight:600;white-space:nowrap;max-width:95%}
+.dot{width:13px;height:13px;border-radius:50%;flex:none;border:1px solid rgba(255,255,255,.5)}
+.cam{position:absolute;right:10px;bottom:10px;display:flex;gap:6px}
+.hint{position:absolute;left:12px;bottom:14px;font-size:12px;color:var(--muted);pointer-events:none}
+aside{border-left:1px solid var(--line);padding:12px;overflow:auto;display:grid;gap:12px;align-content:start}
+.cards{display:grid;gap:8px;grid-template-columns:1fr 1fr}
+.card{position:relative;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:9px 10px 9px 15px;overflow:hidden;min-width:0}
+.card::before{content:"";position:absolute;inset:0 auto 0 0;width:6px;background:var(--c)}
+.card.on{border-color:var(--c);box-shadow:0 0 0 2px var(--c)}
+.card.out{opacity:.5}
+.card .nm{font-weight:700}
+.card .role{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card .pts{font-weight:800;font-size:26px;line-height:1.1;font-variant-numeric:tabular-nums}
+.card .pts small{font-size:11px;font-weight:600;color:var(--muted);margin-left:5px}
+.card .st{font-size:13px;color:var(--muted);min-height:18px}
+.card .st.warn{color:var(--warn);font-weight:700}
+.box{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.box h2{margin:0 0 6px;font-size:14px}
+.log{list-style:none;margin:0;padding:0;max-height:32vh;overflow:auto;display:grid;gap:3px;font-size:13.5px}
+.log li{display:flex;gap:8px;align-items:baseline}
+.log .d{width:8px;height:8px;border-radius:50%;flex:none}
+.log li.ev{font-weight:700}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{border:0;background:var(--surface);padding:6px 12px;font-weight:600;font-size:13px}
+.seg button[aria-pressed="true"]{background:var(--accent);color:var(--on)}
+.speed{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:13px;color:var(--muted);font-weight:600}
+@media (max-width:860px){
+  .app{height:auto;min-height:100dvh}
+  main{grid-template-columns:1fr}
+  .stage{height:min(105vw,68dvh);min-height:340px}
+  aside{border-left:0;border-top:1px solid var(--line)}
+  .hint{display:none}
+}
+.ov{position:fixed;inset:0;background:rgba(5,7,12,.6);display:none;align-items:center;justify-content:center;padding:14px;z-index:10}
+.ov.open{display:flex}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:14px;max-width:500px;width:100%;max-height:92vh;overflow:auto;padding:20px}
+.panel h2{margin:0 0 12px;font-size:21px}
+.panel h3{margin:14px 0 8px;font-size:14px}
+.modes{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.mode{border:2px solid var(--line);border-radius:10px;background:transparent;padding:10px 6px;display:grid;gap:3px;align-content:start}
+.mode b{font-size:17px}
+.mode span{font-size:12px;color:var(--muted)}
+.mode[aria-pressed="true"],.sw-b[aria-pressed="true"]{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--line)}
+.row .rn{flex:1;font-weight:700}
+.presets{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 10px}
+.check{display:flex;gap:8px;align-items:center;margin-top:12px;font-size:14px}
+.foot{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:16px;align-items:center}
+.opts{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.sw-b{border:2px solid var(--line);border-radius:10px;background:transparent;padding:6px;display:grid;gap:5px;font-size:13px;font-weight:600}
+.sw-b i{display:block;height:30px;border-radius:5px}
+.panel p,.panel li{font-size:14px;margin:0 0 7px}
+.panel ul{padding-left:18px;margin:0 0 8px}
+.netmsg{font-size:13.5px;color:var(--muted);word-break:break-all}
+.panel input[type=text]{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px 10px}
+.promo{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>Ajedrez 3D<small id="modeName"></small></h1>
+    <div class="actions">
+      <button class="btn primary" id="bNew">Nueva partida</button>
+      <button class="btn" id="bNet" hidden>Jugar online</button>
+      <button class="btn" id="bUndo">Deshacer</button>
+      <button class="btn" id="bPause">Pausar</button>
+      <button class="btn" id="bLook">Aspecto</button>
+      <button class="btn" id="bRules">Reglas</button>
+      <button class="btn" id="bEnd">Terminar</button>
+    </div>
+  </header>
+  <main>
+    <section class="stage">
+      <div id="view" aria-label="Tablero en 3D"></div>
+      <div class="over-top" aria-live="polite"><span class="dot" id="sdot"></span><span id="stext"></span></div>
+      <div class="hint">Arrastra para girar · rueda o dos dedos para acercar</div>
+      <div class="cam"><button class="btn" id="cTop">Vista de arriba</button><button class="btn" id="cHome">Centrar</button></div>
+    </section>
+    <aside>
+      <div class="cards" id="cards"></div>
+      <div class="speed"><span>Velocidad de los bots</span><div class="seg"><button type="button" id="spd-slow">Lenta</button><button type="button" id="spd-normal">Normal</button><button type="button" id="spd-fast">Rápida</button></div></div>
+      <div class="box"><h2>Jugadas</h2><ul class="log" id="log"></ul></div>
+    </aside>
+  </main>
+</div>
+<div class="ov" id="ovSetup" role="dialog" aria-modal="true"><div class="panel">
+  <h2>¿Cómo quieres jugar?</h2>
+  <div class="modes" id="modes"></div>
+  <div class="presets" id="presets"></div>
+  <div id="setupRows"></div>
+  <label class="check"><input type="checkbox" id="optRot"> Girar la cámara hacia quien le toca jugar</label>
+  <div class="foot"><button class="btn" id="sCancel">Cancelar</button><button class="btn primary" id="sGo">Empezar</button></div>
+</div></div>
+<div class="ov" id="ovNet" role="dialog" aria-modal="true"><div class="panel"><h2>Jugar online</h2><div id="netBody"></div></div></div>
+<div class="ov" id="ovLook" role="dialog" aria-modal="true"><div class="panel">
+  <h2>Aspecto</h2><h3>Tablero</h3><div class="opts" id="boardOpts"></div><h3>Piezas</h3><div class="opts" id="pieceOpts"></div>
+  <div class="foot"><button class="btn primary" data-close>Listo</button></div>
+</div></div>
+<div class="ov" id="ovRules" role="dialog" aria-modal="true"><div class="panel"><h2 id="rulesTitle">Reglas</h2><div id="rulesBody"></div>
+  <div class="foot"><button class="btn primary" data-close>Entendido</button></div></div></div>
+<div class="ov" id="ovPromo" role="dialog" aria-modal="true"><div class="panel"><h2>Coronar peón</h2><div class="promo" id="promoBody"></div></div></div>
+<div class="ov" id="ovOver" role="dialog" aria-modal="true"><div class="panel"><h2>Fin de la partida</h2><div id="overBody"></div>
+  <div class="foot"><button class="btn" data-close>Ver tablero</button><button class="btn primary" id="oNew">Nueva partida</button></div></div></div>
+<!--SCRIPTS-->
+</body>
+</html>

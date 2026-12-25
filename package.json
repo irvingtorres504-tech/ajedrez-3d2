@@ -1,0 +1,21 @@
+{
+  "name": "ajedrez-3d",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Ajedrez 3D: 1 contra 1, 2 contra 2 y a cuatro, con salas online",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "build": "node build.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "three": "0.170.0"
+  }
+}

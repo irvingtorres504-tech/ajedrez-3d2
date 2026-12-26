@@ -9,8 +9,7 @@ const PORT = process.env.PORT || 3000;
 const BOT_MS = 900;
 const MAX_ROOMS = 200;
 const IDLE_MS = 2 * 60 * 60 * 1000;
-const INDEX = path.join(__dirname, 'public', 'index.html');
-
+const INDEX = path.join(__dirname, 'index.html');
 /* ---------- salas ---------- */
 const rooms = new Map();
 const LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';

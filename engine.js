@@ -10,6 +10,7 @@ const ORTH = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const DIAG = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
 const ALLD = ORTH.concat(DIAG);
 const NO_PROGRESS_LIMIT = 240;
+const TURN_MS = 10000;   // tiempo por turno de una persona
 
 const inCross = (r, c) => r >= 0 && r < 14 && c >= 0 && c < 14 && !((r < 3 || r > 10) && (c < 3 || c > 10));
 const inDuel = (r, c) => r >= 3 && r <= 10 && c >= 3 && c <= 10;
@@ -41,11 +42,15 @@ function newBoard(mode) {
   }
   return b;
 }
-function initState(mode) {
+/* minutes: 0 = 10 s por turno; 1..20 = reloj total por jugador */
+const cleanMinutes = m => Number.isInteger(m) && m >= 1 && m <= 20 ? m : 0;
+function initState(mode, minutes) {
   if (!RULES[mode]) mode = 'ffa';
+  minutes = cleanMinutes(minutes);
   const alive = [0, 1, 2, 3].map(p => RULES[mode].players.includes(p));
   const s = { mode, board: newBoard(mode), turn: 0, alive, score: [0, 0, 0, 0], ply: 0, still: 0,
-    over: false, last: null, result: null, castle: '', ep: -1, seen: [] };
+    over: false, last: null, result: null, castle: '', ep: -1, seen: [], minutes,
+    clock: minutes ? [0, 1, 2, 3].map(() => minutes * 60000) : null };
   if (mode === 'duel') { s.castle = 'KQkq'; s.seen = [posKey(s)]; }
   return s;
 }
@@ -206,7 +211,7 @@ function play(s, m) {
   const score = s.score.slice(), alive = s.alive.slice();
   const still = (m.cap || m.pc.t === 'P') ? 0 : s.still + 1;
   const ns = { mode, board, turn: p, alive, score, ply: s.ply + 1, still, over: false, last: { f: m.f, t: m.t, p },
-    result: null, castle: s.castle, ep: m.dbl ? (m.f + m.t) / 2 : -1, seen: s.seen };
+    result: null, passed: null, flagged: false, minutes: s.minutes, clock: s.clock && s.clock.slice(), castle: s.castle, ep: m.dbl ? (m.f + m.t) / 2 : -1, seen: s.seen };
   if (mode === 'duel') {
     const lost = { 143: 'Q', 150: 'K', 147: 'KQ', 45: 'q', 52: 'k', 49: 'kq' };
     for (const i of [m.f, m.t]) for (const ch of lost[i] || '') ns.castle = ns.castle.replace(ch, '');
@@ -230,11 +235,13 @@ function advanceTeam(ns, mover, ev) {
   const next = nextAlive(ns.alive, mover);
   ns.turn = next;
   const end = (winners, why) => { ns.over = true; ns.result = { winners, why }; ev.push({ type: 'over', why, winners }); };
-  if (ns.mode === 'duel') ns.seen = (ns.still === 0 ? [] : ns.seen).concat(posKey(ns));
+  if (ns.mode === 'duel' && ns.passed === null) ns.seen = (ns.still === 0 ? [] : ns.seen).concat(posKey(ns));
   if (!legalMoves(ns, next).length) {
     if (inCheck(ns, next)) {
       const R = rules(ns);
       ev.push({ type: 'mate', victim: next, by: mover, pts: 0 });
+      ns.alive = ns.alive.map((a, o) => a && o !== next);
+      ns.board = ns.board.map(pc => pc && pc.o === next ? null : pc);   // sus piezas desaparecen
       return end(R.players.filter(o => R.enemy(o, next)), 'mate');
     }
     ev.push({ type: 'stalemate', victim: next, pts: 0 });
@@ -267,9 +274,33 @@ function advanceFfa(ns, mover, ev) {
       ns.score[by] += 20; ev.push({ type: 'mate', victim: next, by, pts: 20 });
     } else { ns.score[next] += 20; ev.push({ type: 'stalemate', victim: next, pts: 20 }); }
     ns.alive[next] = false;
-    ns.board = ns.board.map(pc => pc && pc.o === next ? Object.assign({}, pc, { dead: true }) : pc);
+    ns.board = ns.board.map(pc => pc && pc.o === next ? null : pc);   // sus piezas desaparecen
   }
   ns.over = true;
+}
+
+/* Se acabo el tiempo: no se mueve nada y pasa el turno. */
+function pass(s) {
+  const p = s.turn, ev = [{ type: 'timeout', p }];
+  const ns = Object.assign({}, s, { score: s.score.slice(), alive: s.alive.slice(), ply: s.ply + 1,
+    still: s.mode === 'ffa' ? s.still + 1 : s.still, last: null, ep: -1, passed: p, clock: s.clock && s.clock.slice() });
+  if (s.mode === 'ffa') advanceFfa(ns, p, ev); else advanceTeam(ns, p, ev);
+  return { state: ns, events: ev };
+}
+
+/* Se agoto el reloj total del jugador en turno: queda fuera. */
+function flag(s) {
+  const p = s.turn, R = rules(s), ev = [{ type: 'flag', p }];
+  const ns = Object.assign({}, s, { score: s.score.slice(), alive: s.alive.map((a, o) => a && o !== p),
+    board: s.board.map(pc => pc && pc.o === p ? null : pc), clock: s.clock.slice(),
+    ply: s.ply + 1, last: null, ep: -1, passed: p, flagged: true });
+  ns.clock[p] = 0;
+  if (s.mode === 'ffa') advanceFfa(ns, p, ev);
+  else {
+    const winners = R.players.filter(o => R.enemy(o, p));
+    ns.over = true; ns.result = { winners, why: 'time' }; ev.push({ type: 'over', why: 'time', winners });
+  }
+  return { state: ns, events: ev };
 }
 
 /* ---------- Bots ---------- */
@@ -365,5 +396,5 @@ function chooseBotMove(s, legal) {
 const serialize = s => Object.assign({}, s, { board: s.board.map(pc => pc ? [pc.t, pc.o, pc.dead ? 1 : 0, pc.q ? 1 : 0] : 0) });
 const deserialize = d => Object.assign({}, d, { board: d.board.map(x => x ? { t: x[0], o: x[1], dead: !!x[2], q: !!x[3] } : null) });
 
-const Chess4 = { RULES, initState, legalMoves, play, chooseBotMove, inCheck, findKing, serialize, deserialize };
+const Chess4 = { RULES, TURN_MS, pass, flag, cleanMinutes, initState, legalMoves, play, chooseBotMove, inCheck, findKing, serialize, deserialize };
 if (typeof module !== 'undefined') module.exports = Chess4;

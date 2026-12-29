@@ -27,6 +27,7 @@ let cfg = { mode: 'duel', types: defaults('duel'), rotate: false };
 let speed = 'normal';
 let look = store.get('c3d-look', { bd: 'wood', set: 'gloss' });
 let G = null, draft = null, view = null, camKey = '';
+let is2DMode = false;
 
 try { view = createScene($('view'), onSquare); }
 catch (e) { $('view').textContent = 'Este navegador no pudo iniciar los gráficos 3D (WebGL). Prueba con Chrome, Edge, Firefox o Safari actualizados.'; throw e; }
@@ -128,15 +129,25 @@ function render(move) {
   const s = G.state, chk = checksOf(s);
   const targets = new Map();
   for (const m of G.legal) if (m.f === G.sel) targets.set(m.t, m);
-  view.update(s, { colors: colors(s.mode), sel: G.sel, targets, move: move || null, checks: chk.map(p => C.findKing(s.board, p)) });
-
+  
+  // Modo 2D: actualizar tablero HTML, modo 3D: usar Three.js
+  if (is2DMode) {
+    update2DBoard(s, chk, move);
+    viewUpdate2D(s, chk);
+  } else {
+    view.update(s, { colors: colors(s.mode), sel: G.sel, targets, move: move || null, checks: chk.map(p => C.findKing(s.board, p)) });
+  }
+  
   /* camara: online, desde tu color; local, sigue el turno si se pidio */
   let side = net.on ? Math.max(net.seat, 0) : 0;
   const humans = players(s.mode).filter(p => cfg.types[p] === 'human');
   if (!net.on && humans.length) side = humans[0];
   if (!net.on && cfg.rotate && !s.over && cfg.types[s.turn] === 'human') side = s.turn;
   const key = s.mode + side + (net.on ? net.code : '');
-  if (key !== camKey) { view.setView(AZIM[side], .72, !camKey || camKey[0] !== key[0]); camKey = key; }
+  if (key !== camKey) { 
+    if (!is2DMode) { view.setView(AZIM[side], .72, !camKey || camKey[0] !== key[0]); } 
+    camKey = key; 
+  }
 
   $('modeName').textContent = MODES[s.mode].name;
   renderCards(chk); renderLog(); renderStatus(chk);
@@ -187,6 +198,83 @@ function renderStatus(chk) {
   else if (!human) t += G.paused ? ' · en pausa' : ' · el bot piensa';
   if (chk.includes(s.turn)) t += ' · ¡jaque!';
   tx.textContent = t;
+}
+function update2DBoard(s, chk, move) {
+  const boardEl = $('view');
+  const mode = s.mode;
+  const N = names(mode);
+  const C = colors(mode);
+  
+  boardEl.innerHTML = '';
+  
+  const size = mode === 'duel' ? 8 : 14;
+  const squareSize = Math.min(boardEl.clientWidth / size, boardEl.clientHeight / size) * 0.9;
+  
+  const board = document.createElement('div');
+  board.className = 'chess-board-2d';
+  board.style.width = `${size * squareSize}px`;
+  board.style.height = `${size * squareSize}px`;
+  
+  for (let i = 0; i < 196; i++) {
+    const r = (i / 14) | 0, c = i % 14;
+    if (mode !== 'duel' && !inCross(r, c)) continue;
+    if (mode === 'duel' && !(r >= 3 && r <= 10 && c >= 3 && c <= 10)) continue;
+    
+    const sq = document.createElement('div');
+    sq.className = 'square';
+    sq.style.width = `${squareSize}px`;
+    sq.style.height = `${squareSize}px`;
+    sq.style.left = `${(c % 8) * squareSize}px`;
+    sq.style.top = `${(Math.floor(c / 8) + Math.floor(r / 8)) * squareSize}px`;
+    
+    const isDark = ((r + c) % 2 === 1);
+    sq.style.backgroundColor = isDark ? '#c84632' : '#f0d9b5';
+    
+    const pc = s.board[i];
+    if (pc) {
+      const piece = document.createElement('div');
+      piece.className = 'piece';
+      piece.style.width = `${squareSize * 0.8}px`;
+      piece.style.height = `${squareSize * 0.8}px`;
+      piece.style.backgroundImage = `url('data:image/svg+xml;charset=UTF-8,<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><text y="30" x="20" font-size="30" fill="%c">%s</text></svg>'.replace('%c', pc.o === 0 || pc.o === 2 ? '#fff' : '#000').replace('%s', pc.t)`);
+      piece.title = `${N[pc.o]} ${PIECE[pc.t]}`;
+      sq.appendChild(piece);
+    }
+    
+    if (chk.includes(i)) {
+      const mark = document.createElement('div');
+      mark.className = 'check-mark';
+      mark.style.width = `${squareSize * 0.3}px`;
+      mark.style.height = `${squareSize * 0.3}px`;
+      mark.style.left = `50%`;
+      mark.style.top = `50%`;
+      mark.style.transform = 'translate(-50%, -50%)';
+      mark.style.border = '3px solid #ff1f78';
+      mark.style.borderRadius = '50%';
+      sq.appendChild(mark);
+    }
+    
+    if (G.sel === i) {
+      const sel = document.createElement('div');
+      sel.className = 'selection';
+      sel.style.width = `${squareSize * 1.2}px`;
+      sel.style.height = `${squareSize * 1.2}px`;
+      sel.style.left = `-${squareSize * 0.1}px`;
+      sel.style.top = `-${squareSize * 0.1}px`;
+      sel.style.boxShadow = '0 0 0 3px #3a7dff';
+      sq.appendChild(sel);
+    }
+    
+    board.appendChild(sq);
+  }
+  
+  boardEl.appendChild(board);
+}
+
+function viewUpdate2D(s, chk) {
+  $('view').style.width = '100%';
+  $('view').style.height = 'calc(100vh - 200px)';
+  $('view').style.background = '#f0d9b5';
 }
 
 /* ---------- ventanas ---------- */
@@ -295,6 +383,22 @@ document.addEventListener('keydown', e => {
 });
 const drawSpeed = () => { for (const k in DELAY) $('spd-' + k).setAttribute('aria-pressed', String(speed === k)); };
 for (const k in DELAY) $('spd-' + k).addEventListener('click', () => { speed = k; drawSpeed(); });
+// Botón alternar modo 2D/3D
+const toggle2DBtn = document.createElement('button');
+toggle2DBtn.id = 'toggle2D';
+toggle2DBtn.className = 'btn';
+toggle2DBtn.textContent = 'Modo 2D';
+toggle2DBtn.addEventListener('click', () => {
+  is2DMode = !is2DMode;
+  toggle2DBtn.textContent = is2DMode ? 'Modo 3D' : 'Modo 2D';
+  render();
+});
+// Agregar al contenedor de botones superior, por ejemplo después de $('bNew')
+const newBtn = $('bNew');
+if (newBtn.parentNode) {
+  const statusBar = document.querySelector('.status-bar') || newBtn.parentNode;
+  statusBar.insertBefore(toggle2DBtn, newBtn);
+}
 
 /* ---------- modo online ---------- */
 let tok = store.get('c4-tok', '');

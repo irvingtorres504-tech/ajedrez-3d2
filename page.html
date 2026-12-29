@@ -89,6 +89,11 @@ aside{border-left:1px solid var(--line);padding:12px;overflow:auto;display:grid;
 <div class="app">
   <header>
     <h1>Ajedrez 3D<small id="modeName"></small></h1>
+    <!-- Botón alternar modo 2D/3D -->
+    <div style="display: flex; align-items: center; gap: 10px; margin: 8px 0;">
+      <button id="modo2D3DBtn" class="btn" style="flex: 1;">Modo 2D</button>
+    </div>
+
     <div class="actions">
       <button class="btn primary" id="bNew">Nueva partida</button>
       <button class="btn" id="bNet" hidden>Jugar online</button>

@@ -3,6 +3,7 @@ import { createScene, BOARDS, FINISHES } from './scene.js';
 
 const $ = id => document.getElementById(id);
 const PIECE = { P: 'Peón', N: 'Caballo', B: 'Alfil', R: 'Torre', Q: 'Reina', K: 'Rey' };
+const GLYPH = { P: '♟', N: '♞', B: '♝', R: '♜', Q: '♛', K: '♚' };
 const AZIM = [0, -Math.PI / 2, Math.PI, Math.PI / 2];
 const DELAY = { slow: 1400, normal: 700, fast: 120 };
 const MODES = {
@@ -28,6 +29,7 @@ let speed = 'normal';
 let look = store.get('c3d-look', { bd: 'wood', set: 'gloss' });
 let G = null, draft = null, view = null, camKey = '';
 let is2DMode = false;
+let savedViewStyle = null;
 
 try { view = createScene($('view'), onSquare); }
 catch (e) { $('view').textContent = 'Este navegador no pudo iniciar los gráficos 3D (WebGL). Prueba con Chrome, Edge, Firefox o Safari actualizados.'; throw e; }
@@ -36,6 +38,14 @@ view.look(look.bd, look.set);
 const sq = i => G.state.mode === 'duel' ? 'abcdefgh'[(i % 14) - 3] + (11 - ((i / 14) | 0)) : 'abcdefghijklmn'[i % 14] + (14 - ((i / 14) | 0));
 const newGame = state => ({ state, history: [], log: [], paused: false, sel: -1, legal: [], token: 0 });
 const computeLegal = () => { G.legal = G.state.over ? [] : C.legalMoves(G.state); };
+
+function inCross(r, c) {
+  if (r < 0 || r >= 14 || c < 0 || c >= 14) return false;
+  if (Array.isArray(BOARDS?.cross)) return BOARDS.cross.includes(r * 14 + c);
+  const inBand = (r >= 3 && r <= 10) || (c >= 3 && c <= 10);
+  const corner = (r < 3 || r > 10) && (c < 3 || c > 10);
+  return inBand && !corner;
+}
 
 function start(newCfg) {
   if (newCfg) cfg = newCfg;
@@ -125,28 +135,63 @@ function endNow() {
 
 /* ---------- dibujo ---------- */
 const checksOf = s => players(s.mode).filter(p => s.alive[p] && C.inCheck(s, p));
+
+function enter2DView() {
+  const el = $('view');
+  if (!savedViewStyle) {
+    savedViewStyle = {
+      width: el.style.width,
+      height: el.style.height,
+      background: el.style.background
+    };
+  }
+  el.classList.add('is-2d');
+  el.style.width = '100%';
+  el.style.height = 'calc(100vh - 200px)';
+  el.style.background = '#f0d9b5';
+}
+
+function exit2DView() {
+  const el = $('view');
+  el.classList.remove('is-2d');
+  if (savedViewStyle) {
+    el.style.width = savedViewStyle.width;
+    el.style.height = savedViewStyle.height;
+    el.style.background = savedViewStyle.background;
+  } else {
+    el.style.removeProperty('width');
+    el.style.removeProperty('height');
+    el.style.removeProperty('background');
+  }
+  el.innerHTML = '';
+  try { view = createScene(el, onSquare); }
+  catch (e) { el.textContent = 'Este navegador no pudo iniciar los gráficos 3D (WebGL).'; throw e; }
+  view.look(look.bd, look.set);
+  camKey = '';
+}
+
 function render(move) {
   const s = G.state, chk = checksOf(s);
   const targets = new Map();
   for (const m of G.legal) if (m.f === G.sel) targets.set(m.t, m);
-  
-  // Modo 2D: actualizar tablero HTML, modo 3D: usar Three.js
+
   if (is2DMode) {
-    update2DBoard(s, chk, move);
-    viewUpdate2D(s, chk);
+    enter2DView();
+    update2DBoard(s, chk, targets, move);
   } else {
+    if ($('view').classList.contains('is-2d')) exit2DView();
     view.update(s, { colors: colors(s.mode), sel: G.sel, targets, move: move || null, checks: chk.map(p => C.findKing(s.board, p)) });
-  }
-  
-  /* camara: online, desde tu color; local, sigue el turno si se pidio */
-  let side = net.on ? Math.max(net.seat, 0) : 0;
-  const humans = players(s.mode).filter(p => cfg.types[p] === 'human');
-  if (!net.on && humans.length) side = humans[0];
-  if (!net.on && cfg.rotate && !s.over && cfg.types[s.turn] === 'human') side = s.turn;
-  const key = s.mode + side + (net.on ? net.code : '');
-  if (key !== camKey) { 
-    if (!is2DMode) { view.setView(AZIM[side], .72, !camKey || camKey[0] !== key[0]); } 
-    camKey = key; 
+
+    /* camara: online, desde tu color; local, sigue el turno si se pidio */
+    let side = net.on ? Math.max(net.seat, 0) : 0;
+    const humans = players(s.mode).filter(p => cfg.types[p] === 'human');
+    if (!net.on && humans.length) side = humans[0];
+    if (!net.on && cfg.rotate && !s.over && cfg.types[s.turn] === 'human') side = s.turn;
+    const key = s.mode + side + (net.on ? net.code : '');
+    if (key !== camKey) {
+      view.setView(AZIM[side], .72, !camKey || camKey[0] !== key[0]);
+      camKey = key;
+    }
   }
 
   $('modeName').textContent = MODES[s.mode].name;
@@ -199,82 +244,96 @@ function renderStatus(chk) {
   if (chk.includes(s.turn)) t += ' · ¡jaque!';
   tx.textContent = t;
 }
-function update2DBoard(s, chk, move) {
+
+function update2DBoard(s, chk, targets, move) {
   const boardEl = $('view');
   const mode = s.mode;
   const N = names(mode);
-  const C = colors(mode);
-  
+  const pal = colors(mode);
+  const kingSquares = new Set(chk.map(p => C.findKing(s.board, p)));
+
   boardEl.innerHTML = '';
-  
-  const size = mode === 'duel' ? 8 : 14;
-  const squareSize = Math.min(boardEl.clientWidth / size, boardEl.clientHeight / size) * 0.9;
-  
+
+  const isDuel = mode === 'duel';
+  const rMin = isDuel ? 3 : 0, rMax = isDuel ? 10 : 13;
+  const cMin = isDuel ? 3 : 0, cMax = isDuel ? 10 : 13;
+  const cols = cMax - cMin + 1;
+  const rows = rMax - rMin + 1;
+
+  const availW = Math.max(boardEl.clientWidth - 16, 160);
+  const availH = Math.max(boardEl.clientHeight - 16, 160);
+  const sqSize = Math.floor(Math.min(availW / cols, availH / rows));
+
   const board = document.createElement('div');
   board.className = 'chess-board-2d';
-  board.style.width = `${size * squareSize}px`;
-  board.style.height = `${size * squareSize}px`;
-  
-  for (let i = 0; i < 196; i++) {
-    const r = (i / 14) | 0, c = i % 14;
-    if (mode !== 'duel' && !inCross(r, c)) continue;
-    if (mode === 'duel' && !(r >= 3 && r <= 10 && c >= 3 && c <= 10)) continue;
-    
-    const sq = document.createElement('div');
-    sq.className = 'square';
-    sq.style.width = `${squareSize}px`;
-    sq.style.height = `${squareSize}px`;
-    sq.style.left = `${(c % 8) * squareSize}px`;
-    sq.style.top = `${(Math.floor(c / 8) + Math.floor(r / 8)) * squareSize}px`;
-    
-    const isDark = ((r + c) % 2 === 1);
-    sq.style.backgroundColor = isDark ? '#c84632' : '#f0d9b5';
-    
-    const pc = s.board[i];
-    if (pc) {
-      const piece = document.createElement('div');
-      piece.className = 'piece';
-      piece.style.width = `${squareSize * 0.8}px`;
-      piece.style.height = `${squareSize * 0.8}px`;
-      piece.style.backgroundImage = `url('data:image/svg+xml;charset=UTF-8,<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><text y="30" x="20" font-size="30" fill="%c">%s</text></svg>'.replace('%c', pc.o === 0 || pc.o === 2 ? '#fff' : '#000').replace('%s', pc.t)`);
-      piece.title = `${N[pc.o]} ${PIECE[pc.t]}`;
-      sq.appendChild(piece);
-    }
-    
-    if (chk.includes(i)) {
-      const mark = document.createElement('div');
-      mark.className = 'check-mark';
-      mark.style.width = `${squareSize * 0.3}px`;
-      mark.style.height = `${squareSize * 0.3}px`;
-      mark.style.left = `50%`;
-      mark.style.top = `50%`;
-      mark.style.transform = 'translate(-50%, -50%)';
-      mark.style.border = '3px solid #ff1f78';
-      mark.style.borderRadius = '50%';
-      sq.appendChild(mark);
-    }
-    
-    if (G.sel === i) {
-      const sel = document.createElement('div');
-      sel.className = 'selection';
-      sel.style.width = `${squareSize * 1.2}px`;
-      sel.style.height = `${squareSize * 1.2}px`;
-      sel.style.left = `-${squareSize * 0.1}px`;
-      sel.style.top = `-${squareSize * 0.1}px`;
-      sel.style.boxShadow = '0 0 0 3px #3a7dff';
-      sq.appendChild(sel);
-    }
-    
-    board.appendChild(sq);
-  }
-  
-  boardEl.appendChild(board);
-}
+  board.style.display = 'grid';
+  board.style.gridTemplateColumns = `repeat(${cols}, ${sqSize}px)`;
+  board.style.gridTemplateRows = `repeat(${rows}, ${sqSize}px)`;
+  board.style.position = 'relative';
+  board.style.margin = 'auto';
 
-function viewUpdate2D(s, chk) {
-  $('view').style.width = '100%';
-  $('view').style.height = 'calc(100vh - 200px)';
-  $('view').style.background = '#f0d9b5';
+  for (let r = rMin; r <= rMax; r++) {
+    for (let c = cMin; c <= cMax; c++) {
+      const i = r * 14 + c;
+      const cell = document.createElement('div');
+      cell.className = 'square';
+      cell.style.position = 'relative';
+      cell.style.display = 'grid';
+      cell.style.placeItems = 'center';
+      cell.style.width = `${sqSize}px`;
+      cell.style.height = `${sqSize}px`;
+
+      if (!isDuel && !inCross(r, c)) {
+        cell.style.visibility = 'hidden';
+        board.appendChild(cell);
+        continue;
+      }
+
+      const isDark = ((r + c) % 2 === 1);
+      cell.style.backgroundColor = isDark ? '#c84632' : '#f0d9b5';
+      if (move && (move.f === i || move.t === i)) {
+        cell.style.boxShadow = 'inset 0 0 0 3px rgba(255, 220, 90, 0.85)';
+      }
+      if (G.sel === i) {
+        cell.style.boxShadow = 'inset 0 0 0 3px #3a7dff';
+      }
+      if (kingSquares.has(i)) {
+        cell.style.boxShadow = 'inset 0 0 0 3px #ff1f78';
+      }
+
+      cell.addEventListener('click', () => onSquare(i));
+
+      const pc = s.board[i];
+      if (pc && !pc.dead) {
+        const piece = document.createElement('span');
+        piece.className = 'piece';
+        piece.textContent = GLYPH[pc.t] || pc.t;
+        piece.style.fontSize = `${Math.floor(sqSize * 0.72)}px`;
+        piece.style.lineHeight = '1';
+        piece.style.color = pal[pc.o] || '#111';
+        piece.style.textShadow = '0 1px 2px rgba(0,0,0,0.55)';
+        piece.title = `${N[pc.o] || ''} ${PIECE[pc.t] || pc.t}`.trim();
+        cell.appendChild(piece);
+      }
+
+      if (targets.has(i)) {
+        const dot = document.createElement('span');
+        dot.className = 'target-dot';
+        dot.style.position = 'absolute';
+        dot.style.width = pc ? `${Math.floor(sqSize * 0.84)}px` : `${Math.floor(sqSize * 0.3)}px`;
+        dot.style.height = pc ? `${Math.floor(sqSize * 0.84)}px` : `${Math.floor(sqSize * 0.3)}px`;
+        dot.style.borderRadius = '50%';
+        dot.style.pointerEvents = 'none';
+        dot.style.background = pc ? 'transparent' : 'rgba(20, 120, 255, 0.55)';
+        dot.style.border = pc ? '3px solid rgba(255, 45, 95, 0.85)' : 'none';
+        cell.appendChild(dot);
+      }
+
+      board.appendChild(cell);
+    }
+  }
+
+  boardEl.appendChild(board);
 }
 
 /* ---------- ventanas ---------- */
@@ -341,7 +400,7 @@ function drawLook() {
       const b = document.createElement('button'); b.type = 'button'; b.className = 'sw-b'; b.setAttribute('aria-pressed', String(look[key] === k));
       const i = document.createElement('i'); i.style.background = paint(list[k], k);
       const t = document.createElement('span'); t.textContent = list[k].name; b.append(i, t);
-      b.addEventListener('click', () => { look[key] = k; store.set('c3d-look', look); view.look(look.bd, look.set); drawLook(); });
+      b.addEventListener('click', () => { look[key] = k; store.set('c3d-look', look); if (!is2DMode) view.look(look.bd, look.set); drawLook(); });
       box.appendChild(b);
     }
   };
@@ -371,8 +430,8 @@ $('bEnd').addEventListener('click', endNow);
 $('bRules').addEventListener('click', openRules);
 $('bLook').addEventListener('click', () => { drawLook(); $('ovLook').classList.add('open'); });
 $('bPause').addEventListener('click', () => { if (!G || G.state.over) return; G.paused = !G.paused; G.token++; render(); if (!G.paused) maybeBot(); });
-$('cTop').addEventListener('click', () => view.top());
-$('cHome').addEventListener('click', () => { camKey = ''; render(); view.home(); });
+$('cTop').addEventListener('click', () => { if (!is2DMode) view.top(); });
+$('cHome').addEventListener('click', () => { camKey = ''; render(); if (!is2DMode) view.home(); });
 $('sCancel').addEventListener('click', closeAll);
 $('sGo').addEventListener('click', () => { closeAll(); start({ mode: draft.mode, types: draft.types.slice(), rotate: $('optRot').checked }); });
 document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', closeAll));
@@ -383,8 +442,10 @@ document.addEventListener('keydown', e => {
 });
 const drawSpeed = () => { for (const k in DELAY) $('spd-' + k).setAttribute('aria-pressed', String(speed === k)); };
 for (const k in DELAY) $('spd-' + k).addEventListener('click', () => { speed = k; drawSpeed(); });
+
 // Botón alternar modo 2D/3D
 const toggle2DBtn = document.createElement('button');
+toggle2DBtn.type = 'button';
 toggle2DBtn.id = 'toggle2D';
 toggle2DBtn.className = 'btn';
 toggle2DBtn.textContent = 'Modo 2D';
@@ -393,9 +454,8 @@ toggle2DBtn.addEventListener('click', () => {
   toggle2DBtn.textContent = is2DMode ? 'Modo 3D' : 'Modo 2D';
   render();
 });
-// Agregar al contenedor de botones superior, por ejemplo después de $('bNew')
 const newBtn = $('bNew');
-if (newBtn.parentNode) {
+if (newBtn && newBtn.parentNode) {
   const statusBar = document.querySelector('.status-bar') || newBtn.parentNode;
   statusBar.insertBefore(toggle2DBtn, newBtn);
 }
@@ -448,12 +508,11 @@ function onNet(m) {
   if (G && G.live && G.state.mode === s.mode && G.state.ply + 1 === s.ply && s.last) {
     const lm = C.legalMoves(G.state).find(x => x.f === s.last.f && x.t === s.last.t);
     if (lm) {
-      if (lm.promo && s.board[lm.t]) lm.pr = s.board[lm.t].t;
-      const p = G.state.turn; logMove(p, lm, C.play(G.state, lm)); move = lm;
+      const moved = lm.promo && s.board[lm.t] ? Object.assign({}, lm, { pr: s.board[lm.t].t }) : lm;
+      const p = G.state.turn; logMove(p, moved, C.play(G.state, moved)); move = moved;
     }
   }
   const wasOver = G && G.live && G.state.over;
-  /* una actualizacion de la sala sin jugada nueva no debe borrar la seleccion */
   const same = G && G.live && G.state.mode === s.mode && G.state.ply === s.ply;
   if (!move && !same) { G = newGame(s); G.log = [{ p: -1, ev: true, text: s.ply ? 'Te uniste a una partida en curso.' : 'Empieza la partida.' }]; }
   G.live = true; G.state = s; if (!same) G.sel = -1;
@@ -517,4 +576,4 @@ let saved = ''; try { saved = sessionStorage.getItem('c3d-room') || ''; } catch 
 if (served && saved && myName) netConnect({ t: 'join', room: saved, tok, name: myName });
 else if (served && new URLSearchParams(location.search).get('sala')) openNet();
 else openSetup();
-window.__chess = { get G() { return G; }, get cfg() { return cfg; }, onSquare, screenOf: i => view.screenOf(i) };
+window.__chess = { get G() { return G; }, get cfg() { return cfg; }, onSquare, screenOf: i => is2DMode ? null : view.screenOf(i) };
